@@ -1,0 +1,103 @@
+import streamlit as st
+import google.generativeai as genai
+import pandas as pd
+import json
+import tempfile
+import os
+import io
+
+# --- 1. KONFIGURATION & DESIGN ---
+st.set_page_config(page_title="Rieckermann ID Expense Claimer", page_icon="🇮🇩", layout="wide")
+
+# CSS für das Rot/Weiß Design
+st.markdown("""
+    <style>
+    .stApp { border-top: 10px solid #D71920; }
+    h1, h2, h3 { color: #D71920; }
+    div.stButton > button:first-child { background-color: #D71920; color: white; border: none; }
+    </style>
+""", unsafe_allow_html=True)
+
+# --- 2. API KEY (Bereits eingefügt) ---
+api_key = "AIzaSyAOg91S7UXjDcu7GjZDHUTFczBC-MP38O8"
+genai.configure(api_key=api_key)
+
+# --- 3. DIE AI-REGELN ---
+system_instruction = """
+Du bist ein Buchhaltungs-Assistent für Rieckermann Indonesien.
+Aufgabe: Extrahiere Spesen aus dem hochgeladenen PDF-Beleg.
+
+Regeln:
+1. Währung ist immer IDR (Indonesian Rupiah).
+2. Kategorien: "Toll Road", "Fuel", "Entertainment/Meals", "Accommodation", "Other".
+3. Ignoriere Datum/Uhrzeit, wenn unleserlich.
+4. Gib das Ergebnis AUSSCHLIESSLICH als JSON-Liste zurück. Keine Markdown-Formatierung.
+   Format: [{"date": "YYYY-MM-DD", "description": "Name des Ladens", "category": "Kategorie", "amount": 50000}]
+"""
+
+# --- 4. APP UI ---
+st.title("🇮🇩 Rieckermann Indonesia Expense Claimer")
+st.write("Laden Sie Ihre gescannten Belege (PDF) hoch. Die AI erstellt automatisch die Excel-Abrechnung.")
+
+uploaded_file = st.file_uploader("PDF Scan hochladen", type=["pdf"])
+
+if uploaded_file:
+    if st.button("Belege scannen & auswerten"):
+        with st.spinner("AI analysiert Belege... (das kann kurz dauern)"):
+            try:
+                # Temporäre Datei speichern
+                with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+                    tmp.write(uploaded_file.getvalue())
+                    tmp_path = tmp.name
+
+                # Upload zu Google
+                google_file = genai.upload_file(tmp_path, mime_type="application/pdf")
+                
+                # AI Anfrage
+                model = genai.GenerativeModel("gemini-1.5-flash", system_instruction=system_instruction)
+                response = model.generate_content(["Analysiere diese Datei.", google_file])
+                
+                # Aufräumen
+                os.remove(tmp_path)
+                
+                # --- JSON in Tabelle umwandeln ---
+                # Wir bereinigen die Antwort, falls die AI doch Markdown benutzt hat
+                clean_json = response.text.replace("```json", "").replace("```", "").strip()
+                
+                try:
+                    data = json.loads(clean_json)
+                except:
+                    # Fallback falls JSON kaputt ist
+                    st.error("Konnte Daten nicht lesen. Hier ist der Roh-Text:")
+                    st.text(clean_json)
+                    st.stop()
+                
+                # DataFrame erstellen
+                df = pd.DataFrame(data)
+                
+                # ERGEBNIS ANZEIGEN
+                st.success("Analyse fertig!")
+                
+                # Kennzahlen
+                if "amount" in df.columns:
+                    total = df["amount"].sum()
+                    st.metric("Total Claim (IDR)", f"Rp {total:,.0f}")
+
+                # Editierbare Tabelle
+                st.subheader("Überprüfung")
+                edited_df = st.data_editor(df, num_rows="dynamic", use_container_width=True)
+                
+                # EXCEL EXPORT
+                buffer = io.BytesIO()
+                with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
+                    edited_df.to_excel(writer, index=False, sheet_name="Expenses")
+                    
+                st.download_button(
+                    label="📥 Als Excel herunterladen",
+                    data=buffer,
+                    file_name="rieckermann_expenses.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                )
+
+            except Exception as e:
+                st.error(f"Ein Fehler ist aufgetreten: {e}")
